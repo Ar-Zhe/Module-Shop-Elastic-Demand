@@ -1,0 +1,29 @@
+# Gradle / build output
+.gradle/
+build/
+.atomlib/
+out/
+
+# Local development runs and logs
+run/
+logs/
+crash-reports/
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+bin/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local environment overrides
+*.local.properties
+AGENTS.md

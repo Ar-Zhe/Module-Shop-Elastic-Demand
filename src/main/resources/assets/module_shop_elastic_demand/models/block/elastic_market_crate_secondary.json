@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "module_shop_elastic_demand:block/protocol_storage_crate"
+  }
+}

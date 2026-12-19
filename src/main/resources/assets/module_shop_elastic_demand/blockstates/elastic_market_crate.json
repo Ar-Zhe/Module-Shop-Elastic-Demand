@@ -1,0 +1,32 @@
+{
+  "variants": {
+    "facing=north,part=main": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate",
+      "y": 0
+    },
+    "facing=north,part=secondary": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate_secondary"
+    },
+    "facing=east,part=main": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate",
+      "y": 90
+    },
+    "facing=east,part=secondary": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate_secondary"
+    },
+    "facing=south,part=main": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate",
+      "y": 180
+    },
+    "facing=south,part=secondary": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate_secondary"
+    },
+    "facing=west,part=main": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate",
+      "y": 270
+    },
+    "facing=west,part=secondary": {
+      "model": "module_shop_elastic_demand:block/elastic_market_crate_secondary"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "module_shop_elastic_demand:item/item_domainshop_cargo_jinlong_6"
+  }
+}

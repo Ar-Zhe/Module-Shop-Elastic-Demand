@@ -1,0 +1,65 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.144'
+}
+
+version = mod_version
+group = mod_group_id
+base { archivesName = mod_id }
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = project.neo_version
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+    runs {
+        client { client() }
+        server { server(); programArgument '--nogui' }
+    }
+    mods {
+        "${mod_id}" { sourceSet sourceSets.main }
+    }
+}
+
+def shopVersion = project.module_shop_version.toString()
+def shopRootProp = project.findProperty('module_shop_root') ?: '../Module-Shop'
+def shopLibs = new File(file(shopRootProp.toString()), 'build/libs')
+def shopApiJar = new File(shopLibs, "module_shop-${shopVersion}-api.jar")
+def shopJar = new File(shopLibs, "module_shop-${shopVersion}.jar")
+def shopRuntimeJar = new File(shopLibs, "Module-Shop-${shopVersion}-for-NeoForge-1.21.1.jar")
+
+configurations {
+    localRuntime
+    runtimeClasspath.extendsFrom localRuntime
+}
+
+apply from: 'gradle/atomlib.gradle'
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly files(shopApiJar)
+    // Nav / ShopScreen live in the host implementation jar: the crate opens the host shop screen
+    // and preselects this addon's page. Compile-only; the real classes come from Module Shop at runtime.
+    compileOnly files(shopRuntimeJar)
+    if (shopJar.isFile()) localRuntime files(shopJar)
+}
+
+tasks.named('compileJava').configure {
+    doFirst {
+        if (!shopApiJar.isFile()) {
+            throw new GradleException("找不到 Module Shop 公共 API：${shopApiJar.absolutePath}；可用 -Pmodule_shop_root 指向 Module-Shop 项目目录。")
+        }
+        if (!shopRuntimeJar.isFile()) {
+            throw new GradleException("找不到 Module Shop 主程序 jar：${shopRuntimeJar.absolutePath}；请先构建 Module-Shop（提供 ShopScreen / Nav）。")
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.withType(ProcessResources).configureEach { filteringCharset = 'UTF-8' }
