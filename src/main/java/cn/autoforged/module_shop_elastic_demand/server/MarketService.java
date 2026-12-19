@@ -12,7 +12,9 @@ import cn.autoforged.module_shop_elastic_demand.net.MarketConfigResultPayload;
 import cn.autoforged.module_shop_elastic_demand.net.MarketNetwork;
 import cn.autoforged.module_shop_elastic_demand.net.MarketPlayersPayload;
 import cn.autoforged.module_shop_elastic_demand.net.MarketSnapshotPayload;
+import cn.autoforged.module_shop_elastic_demand.net.MarketTradeResultPayload;
 import cn.autoforged.module_shop_elastic_demand.net.MarketVisitPayload;
+import cn.autoforged.module_shop_elastic_demand.net.MarketVisitNoticePayload;
 import com.mojang.authlib.GameProfile;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -25,6 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -79,13 +82,15 @@ public final class MarketService {
         }
         try {
             String stored = ElasticCatalog.applyTierConfig(payload.json());
-            MinecraftServer server = player.server;
-            ElasticMarketSavedData data = ElasticMarketSavedData.get(server);
-            long today = ElasticMarketSavedData.dayOf(server);
-            List<MarketDefinition> definitions = ElasticCatalog.all();
-            data.reconcile(definitions, today);
-            data.rebasePrices(definitions, today);
-            publishToAll(server, "");
+            if (MarketTiers.consumePricingChanged()) {
+                MinecraftServer server = player.server;
+                ElasticMarketSavedData data = ElasticMarketSavedData.get(server);
+                long today = ElasticMarketSavedData.dayOf(server);
+                List<MarketDefinition> definitions = ElasticCatalog.all();
+                data.reconcile(definitions, today);
+                data.rebasePrices(definitions, today);
+                publishToAll(server, "");
+            }
             MarketNetwork.sendConfig(player, new MarketConfigResultPayload(true, "", stored));
         } catch (IllegalArgumentException invalid) {
             MarketNetwork.sendConfig(player, new MarketConfigResultPayload(false, "配置无效：" + invalid.getMessage(), ""));
@@ -146,6 +151,7 @@ public final class MarketService {
         if (resolution.context() == null) {
             VIEWS.put(player.getUUID(), BlockPos.ZERO);
             sendResolved(player, selfContext(player), data, definitions, today, false, false, message(resolution.error()));
+            sendTradeFailure(player, payload.action(), payload.itemId(), payload.quantity(), resolution.error());
             return;
         }
         MarketContext context = resolution.context();
@@ -158,7 +164,7 @@ public final class MarketService {
             sell(player, payload, data, definitions, today, context);
             return;
         }
-        sendFail(player, context, data, definitions, today, "invalid_action");
+        sendFail(player, context, data, definitions, today, payload, "invalid_action");
     }
 
     private static List<MarketDefinition> prepare(MinecraftServer server, long today, ElasticMarketSavedData data) {
@@ -226,7 +232,7 @@ public final class MarketService {
     private static void buy(ServerPlayer player, MarketActionPayload payload, ElasticMarketSavedData data,
                             List<MarketDefinition> definitions, long today, MarketContext context) {
         if (!context.own() && !context.visitorCanBuy()) {
-            sendFail(player, context, data, definitions, today, "visitor_buy_forbidden");
+            sendFail(player, context, data, definitions, today, payload, "visitor_buy_forbidden");
             return;
         }
         MarketDefinition definition = ElasticCatalog.find(payload.itemId());
@@ -234,42 +240,42 @@ public final class MarketService {
         int amount = payload.quantity();
         long price = data.price(context.owner(), definition);
         if (!definition.priceConfigured() || price <= 0L) {
-            sendFail(player, context, data, definitions, today, "price_unconfigured");
+            sendFail(player, context, data, definitions, today, payload, "price_unconfigured");
             return;
         }
         if (payload.expectedPrice() != price) {
-            sendFail(player, context, data, definitions, today, "price_changed");
+            sendFail(player, context, data, definitions, today, payload, "price_changed");
             return;
         }
         if (!data.canTake(context.owner(), definition, amount)) {
-            sendFail(player, context, data, definitions, today, "stock_short");
+            sendFail(player, context, data, definitions, today, payload, "stock_short");
             return;
         }
         if (!data.canAddHolding(player.getUUID(), definition, amount)) {
-            sendFail(player, context, data, definitions, today, "holding_full");
+            sendFail(player, context, data, definitions, today, payload, "holding_full");
             return;
         }
         if (!data.canConsumePurchase(player.getUUID(), amount)) {
-            sendFail(player, context, data, definitions, today, "purchase_exhausted");
+            sendFail(player, context, data, definitions, today, payload, "purchase_exhausted");
             return;
         }
         long total;
         try {
             total = Math.multiplyExact(price, amount);
         } catch (ArithmeticException overflow) {
-            sendFail(player, context, data, definitions, today, "amount_overflow");
+            sendFail(player, context, data, definitions, today, payload, "amount_overflow");
             return;
         }
         ApiResult<Long> charged = ModuleShopApi.economy().take(player.getUUID(), total,
                 "弹性需求物资购买：" + definition.name());
         if (!charged.isOk()) {
-            sendFail(player, context, data, definitions, today, "not_enough_money");
+            sendFail(player, context, data, definitions, today, payload, "not_enough_money");
             return;
         }
         data.addHolding(player.getUUID(), definition, amount, total);
         data.takeStock(context.owner(), definition, amount);
         data.consumePurchase(player.getUUID(), amount);
-        publishAfterTrade(player, context, data, definitions, today, "bought", definition.name(), amount, total);
+        publishAfterTrade(player, context, data, definitions, today, payload, "bought", definition.name(), amount, total);
     }
 
     private static void sell(ServerPlayer player, MarketActionPayload payload, ElasticMarketSavedData data,
@@ -279,53 +285,53 @@ public final class MarketService {
         int amount = payload.quantity();
         long price = data.price(context.owner(), definition);
         if (!definition.priceConfigured() || price <= 0L) {
-            sendFail(player, context, data, definitions, today, "price_unconfigured");
+            sendFail(player, context, data, definitions, today, payload, "price_unconfigured");
             return;
         }
         if (payload.expectedPrice() != price) {
-            sendFail(player, context, data, definitions, today, "price_changed");
+            sendFail(player, context, data, definitions, today, payload, "price_changed");
             return;
         }
         if (!data.canTakeHolding(player.getUUID(), definition, amount)) {
-            sendFail(player, context, data, definitions, today, "not_enough_items");
+            sendFail(player, context, data, definitions, today, payload, "not_enough_items");
             return;
         }
         if (!data.canAdd(context.owner(), definition, amount)) {
-            sendFail(player, context, data, definitions, today, "stock_full");
+            sendFail(player, context, data, definitions, today, payload, "stock_full");
             return;
         }
         if (!data.canFulfillDemand(context.owner(), definition, amount)) {
-            sendFail(player, context, data, definitions, today, "demand_exhausted");
+            sendFail(player, context, data, definitions, today, payload, "demand_exhausted");
             return;
         }
         long total;
         try {
             total = Math.multiplyExact(price, amount);
         } catch (ArithmeticException overflow) {
-            sendFail(player, context, data, definitions, today, "amount_overflow");
+            sendFail(player, context, data, definitions, today, payload, "amount_overflow");
             return;
         }
         ApiResult<Long> paid = ModuleShopApi.economy().add(player.getUUID(), total,
                 "弹性需求物资出售：" + definition.name());
         if (!paid.isOk()) {
-            sendFail(player, context, data, definitions, today, "payment_failed");
+            sendFail(player, context, data, definitions, today, payload, "payment_failed");
             return;
         }
         data.takeHolding(player.getUUID(), definition, amount);
         data.recordSale(context.owner(), definition, amount);
-        publishAfterTrade(player, context, data, definitions, today, "sold", definition.name(), amount, total);
+        publishAfterTrade(player, context, data, definitions, today, payload, "sold", definition.name(), amount, total);
     }
 
     private static boolean validTrade(ServerPlayer player, MarketContext context, MarketDefinition definition,
                                       MarketActionPayload payload, ElasticMarketSavedData data,
                                       List<MarketDefinition> definitions, long today) {
         if (definition == null) {
-            sendFail(player, context, data, definitions, today, "unknown_item");
+            sendFail(player, context, data, definitions, today, payload, "unknown_item");
             return false;
         }
         int amount = payload.quantity();
         if (!definition.priceConfigured() || amount < 1 || amount > ElasticDemandConfig.INSTANCE.maxTradeQuantity.get()) {
-            sendFail(player, context, data, definitions, today,
+            sendFail(player, context, data, definitions, today, payload,
                     !definition.priceConfigured() ? "price_unconfigured" : "invalid_quantity");
             return false;
         }
@@ -409,7 +415,11 @@ public final class MarketService {
         return playerId.toString().substring(0, 8);
     }
 
-    /** Teleports a visitor next to the chosen player's crate and opens that market on the sell sheet. */
+    /**
+     * Handles "Visit" from the price comparison. Depending on the administrator's policy this
+     * either walks the visitor to the front of the crate and opens the sell sheet, or only tells
+     * the visitor where the owner's primary crate is without moving them.
+     */
     public static void handleVisit(ServerPlayer player, MarketVisitPayload payload) {
         MinecraftServer server = player.server;
         ElasticMarketSavedData data = ElasticMarketSavedData.get(server);
@@ -417,30 +427,34 @@ public final class MarketService {
         List<MarketDefinition> definitions = prepare(server, today, data);
         data.ensureMarket(player.getUUID(), definitions, today);
         data.rememberPlayerName(player.getUUID(), player.getGameProfile().getName());
+        boolean coordinates = MarketTiers.visitMode() == MarketTiers.VisitMode.COORDINATES;
+        String requestedItem = payload.itemId() == null ? "" : payload.itemId();
+        String targetName = "";
         UUID target;
         try {
             target = UUID.fromString(payload.targetPlayerId());
         } catch (IllegalArgumentException | NullPointerException badId) {
-            failCurrent(player, data, definitions, today, "market_unavailable");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "market_unavailable");
             return;
         }
+        targetName = resolvePlayerName(server, target, data);
         if (target.equals(player.getUUID())) {
-            failCurrent(player, data, definitions, today, "invalid_action");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "invalid_action");
             return;
         }
         MarketDefinition definition = ElasticCatalog.find(payload.itemId());
         if (definition == null) {
-            failCurrent(player, data, definitions, today, "unknown_item");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "unknown_item");
             return;
         }
         ElasticMarketSavedData.CrateLocation location = data.crateLocation(target);
         if (location == null) {
-            failCurrent(player, data, definitions, today, "market_unavailable");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "market_unavailable");
             return;
         }
         ServerLevel targetLevel = server.getLevel(ResourceKey.create(Registries.DIMENSION, location.dimension()));
         if (targetLevel == null) {
-            failCurrent(player, data, definitions, today, "market_unavailable");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "market_unavailable");
             return;
         }
         BlockPos pos = location.pos();
@@ -449,25 +463,32 @@ public final class MarketService {
         if (!(state.getBlock() instanceof ElasticMarketCrateBlock)
                 || state.getValue(ElasticMarketCrateBlock.PART) != ElasticMarketCrateBlock.CratePart.MAIN) {
             data.clearCrateLocation(location.dimension(), pos);
-            failCurrent(player, data, definitions, today, "market_unavailable");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "market_unavailable");
             return;
         }
         if (!(targetLevel.getBlockEntity(pos) instanceof ElasticMarketCrateBlockEntity crate) || !crate.isOwnedBy(target)) {
             data.clearCrateLocation(location.dimension(), pos);
-            failCurrent(player, data, definitions, today, "market_unavailable");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "market_unavailable");
             return;
         }
         data.ensureMarket(target, definitions, today);
         long price = data.price(target, definition);
         if (!definition.priceConfigured() || price <= 0L) {
-            failCurrent(player, data, definitions, today, "price_unconfigured");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "price_unconfigured");
             return;
         }
         if (payload.expectedPrice() != price) {
-            failCurrent(player, data, definitions, today, "price_changed");
+            failVisit(player, data, definitions, today, coordinates, targetName, requestedItem, "price_changed");
             return;
         }
-        Vec3 destination = findVisitSpot(targetLevel, pos);
+        String ownerName = crate.getOwnerName();
+        if (ownerName == null || ownerName.isBlank()) ownerName = targetName;
+        if (coordinates) {
+            MarketNetwork.sendVisitNotice(player, new MarketVisitNoticePayload(true, ownerName,
+                    definition.id().toString(), targetLevel.dimension().location().toString(), pos.asLong(), ""));
+            return;
+        }
+        Vec3 destination = findVisitSpot(targetLevel, pos, state);
         if (destination == null) {
             failCurrent(player, data, definitions, today, "no_safe_spot");
             return;
@@ -477,12 +498,20 @@ public final class MarketService {
         player.setDeltaMovement(Vec3.ZERO);
         player.fallDistance = 0.0F;
         onCrateBound(targetLevel, pos, target, crate.getOwnerName());
-        String ownerName = crate.getOwnerName();
-        if (ownerName == null || ownerName.isBlank()) ownerName = resolvePlayerName(server, target, data);
         MarketContext context = new MarketContext(target, ownerName, pos, false, visitorBuyAllowed());
         VIEWS.put(player.getUUID(), pos);
         sendResolved(player, context, data, definitions, today, true, true, "",
                 definition.id().toString(), true);
+    }
+
+    private static void failVisit(ServerPlayer player, ElasticMarketSavedData data,
+                                  List<MarketDefinition> definitions, long today, boolean coordinates,
+                                  String ownerName, String itemId, String key) {
+        if (coordinates) {
+            MarketNetwork.sendVisitNotice(player, new MarketVisitNoticePayload(false, ownerName, itemId, "", 0L, key));
+        } else {
+            failCurrent(player, data, definitions, today, key);
+        }
     }
 
     private static void failCurrent(ServerPlayer player, ElasticMarketSavedData data,
@@ -497,17 +526,29 @@ public final class MarketService {
         sendResolved(player, context, data, definitions, today, false, false, message(PREFIX + key));
     }
 
-    private static Vec3 findVisitSpot(ServerLevel level, BlockPos crate) {
-        int[][] offsets = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1},
-                {2, 0}, {-2, 0}, {0, 2}, {0, -2}};
-        for (int[] offset : offsets) {
-            BlockPos feet = crate.offset(offset[0], 0, offset[1]);
-            if (standable(level, feet)) return new Vec3(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5);
+    /**
+     * Only the two cells directly in front of the two-block crate are acceptable. When both
+     * are clear, stand on the seam between them so the visitor is centred on the crate front;
+     * otherwise use whichever front cell is safe. Never land at the side, behind, or on top.
+     */
+    private static Vec3 findVisitSpot(ServerLevel level, BlockPos main, BlockState state) {
+        Direction facing = state.getValue(ElasticMarketCrateBlock.FACING);
+        BlockPos secondary = main.relative(ElasticMarketCrateBlock.partnerDirection(facing,
+                ElasticMarketCrateBlock.CratePart.MAIN));
+        BlockPos mainFront = main.relative(facing);
+        BlockPos secondFront = secondary.relative(facing);
+        boolean hasSecond = level.getBlockState(secondary).getBlock() instanceof ElasticMarketCrateBlock
+                && level.getBlockState(secondary).getValue(ElasticMarketCrateBlock.PART)
+                == ElasticMarketCrateBlock.CratePart.SECONDARY;
+        boolean mainSafe = standable(level, mainFront);
+        boolean secondSafe = hasSecond && standable(level, secondFront);
+        if (mainSafe && secondSafe && mainFront.getY() == secondFront.getY()) {
+            Direction partner = ElasticMarketCrateBlock.partnerDirection(facing, ElasticMarketCrateBlock.CratePart.MAIN);
+            return new Vec3(main.getX() + 0.5 + partner.getStepX() * 0.5 + facing.getStepX(),
+                    mainFront.getY(), main.getZ() + 0.5 + partner.getStepZ() * 0.5 + facing.getStepZ());
         }
-        BlockPos top = crate.above();
-        if (passable(level, top) && passable(level, top.above())) {
-            return new Vec3(crate.getX() + 0.5, crate.getY() + 1.0, crate.getZ() + 0.5);
-        }
+        if (mainSafe) return new Vec3(mainFront.getX() + 0.5, mainFront.getY(), mainFront.getZ() + 0.5);
+        if (secondSafe) return new Vec3(secondFront.getX() + 0.5, secondFront.getY(), secondFront.getZ() + 0.5);
         return null;
     }
 
@@ -524,16 +565,27 @@ public final class MarketService {
     }
 
     private static void publishAfterTrade(ServerPlayer player, MarketContext context, ElasticMarketSavedData data,
-                                          List<MarketDefinition> definitions, long today, String key,
+                                          List<MarketDefinition> definitions, long today, MarketActionPayload request,
+                                          String key,
                                           String name, int amount, long total) {
         String text = message(PREFIX + key, amount, name, total, ModuleShopApi.economy().currencyName());
         publishPrepared(player.server, data, definitions, today, "");
         sendResolved(player, context, data, definitions, today, false, true, text);
+        MarketNetwork.sendTradeResult(player, new MarketTradeResultPayload(true, "sold".equals(key) ? "sell" : "buy",
+                "", request.itemId() == null ? "" : request.itemId(), amount, total));
     }
 
     private static void sendFail(ServerPlayer player, MarketContext context, ElasticMarketSavedData data,
-                                 List<MarketDefinition> definitions, long today, String key) {
+                                 List<MarketDefinition> definitions, long today, MarketActionPayload request,
+                                 String key) {
         sendResolved(player, context, data, definitions, today, false, false, message(PREFIX + key));
+        sendTradeFailure(player, request.action(), request.itemId(), request.quantity(), key);
+    }
+
+    private static void sendTradeFailure(ServerPlayer player, String action, String itemId, int quantity, String key) {
+        if (!"buy".equals(action) && !"sell".equals(action)) return;
+        MarketNetwork.sendTradeResult(player, new MarketTradeResultPayload(false, action, key == null ? "" : key,
+                itemId == null ? "" : itemId, Math.max(0, quantity), 0L));
     }
 
     private static void sendResolved(ServerPlayer player, MarketContext context, ElasticMarketSavedData data,

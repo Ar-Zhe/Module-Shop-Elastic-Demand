@@ -47,11 +47,35 @@ public final class MarketTiers {
     public record Purchase(int dailyGrant, int cap) {
     }
 
-    public record Policy(List<Tier> tiers, Purchase purchase) {
+    /** What the "Visit" button in the price comparison does for ordinary players. */
+    public enum VisitMode {
+        TELEPORT("teleport"),
+        COORDINATES("coordinates");
+
+        private final String id;
+
+        VisitMode(String id) {
+            this.id = id;
+        }
+
+        public String id() {
+            return id;
+        }
+
+        public static VisitMode fromId(String id) {
+            for (VisitMode mode : values()) {
+                if (mode.id.equals(id)) return mode;
+            }
+            throw new IllegalArgumentException("前往方式必须是 teleport 或 coordinates");
+        }
+    }
+
+    public record Policy(List<Tier> tiers, Purchase purchase, VisitMode visitMode) {
     }
 
     private static volatile List<Tier> tiers = defaults();
     private static volatile Purchase purchase = defaultPurchase();
+    private static volatile VisitMode visitMode = VisitMode.TELEPORT;
     private static volatile Path configFile;
 
     private MarketTiers() {
@@ -81,15 +105,20 @@ public final class MarketTiers {
         return purchase;
     }
 
+    public static VisitMode visitMode() {
+        return visitMode;
+    }
+
     public static synchronized void loadOrCreate(Path directory) {
         try {
             Files.createDirectories(directory);
             Path file = directory.resolve("tiers.json");
             configFile = file;
             if (Files.notExists(file)) {
-                Files.writeString(file, pretty(defaults(), defaultPurchase()), StandardCharsets.UTF_8);
+                Files.writeString(file, pretty(defaults(), defaultPurchase(), VisitMode.TELEPORT), StandardCharsets.UTF_8);
                 tiers = defaults();
                 purchase = defaultPurchase();
+                visitMode = VisitMode.TELEPORT;
                 LOGGER.info("Created default tier policy at {}", file);
                 return;
             }
@@ -97,42 +126,58 @@ public final class MarketTiers {
                 Policy policy = parsePolicy(Files.readString(file, StandardCharsets.UTF_8));
                 tiers = policy.tiers();
                 purchase = policy.purchase();
+                visitMode = policy.visitMode();
             } catch (RuntimeException invalid) {
                 LOGGER.warn("Invalid tier policy {}: {}; using defaults", file, invalid.getMessage());
                 tiers = defaults();
                 purchase = defaultPurchase();
+                visitMode = VisitMode.TELEPORT;
             }
         } catch (IOException error) {
             LOGGER.error("Could not load tier policy from {}", directory, error);
             tiers = defaults();
             purchase = defaultPurchase();
+            visitMode = VisitMode.TELEPORT;
         }
     }
 
     /** Validates, persists and activates a new policy sent by an administrator. */
     public static synchronized String apply(String rawJson) throws IOException {
         Policy parsed = parsePolicy(rawJson);
+        List<Tier> oldTiers = tiers;
+        Purchase oldPurchase = purchase;
         Path file = configFile;
         if (file == null) throw new IOException("服务器尚未载入档位配置目录");
         Files.createDirectories(file.getParent());
-        Files.writeString(file, pretty(parsed.tiers(), parsed.purchase()), StandardCharsets.UTF_8);
+        Files.writeString(file, pretty(parsed.tiers(), parsed.purchase(), parsed.visitMode()), StandardCharsets.UTF_8);
+        pricingChanged = !oldTiers.equals(parsed.tiers()) || !oldPurchase.equals(parsed.purchase());
         tiers = parsed.tiers();
         purchase = parsed.purchase();
+        visitMode = parsed.visitMode();
         return toJsonString();
     }
 
+    private static boolean pricingChanged;
+
+    /** True when the last {@link #apply} altered prices or the purchase allowance. */
+    public static boolean consumePricingChanged() {
+        boolean changed = pricingChanged;
+        pricingChanged = false;
+        return changed;
+    }
+
     public static synchronized String toJsonString() {
-        return pretty(tiers, purchase);
+        return pretty(tiers, purchase, visitMode);
     }
 
     /** Canonical pretty JSON used by the settings page before saving. */
-    public static String serialize(List<Tier> source, Purchase quota) {
-        return pretty(source, quota);
+    public static String serialize(List<Tier> source, Purchase quota, VisitMode mode) {
+        return pretty(source, quota, mode);
     }
 
-    private static String pretty(List<Tier> source, Purchase quota) {
+    private static String pretty(List<Tier> source, Purchase quota, VisitMode mode) {
         JsonObject root = new JsonObject();
-        root.addProperty("schema_version", 2);
+        root.addProperty("schema_version", 3);
         JsonArray array = new JsonArray();
         for (Tier tier : source) {
             JsonObject json = new JsonObject();
@@ -147,6 +192,7 @@ public final class MarketTiers {
         quotaJson.addProperty("daily_grant", quota.dailyGrant());
         quotaJson.addProperty("cap", quota.cap());
         root.add("purchase", quotaJson);
+        root.addProperty("visit_mode", mode.id());
         return GSON.toJson(root);
     }
 
@@ -203,7 +249,14 @@ public final class MarketTiers {
         } else if (version < 1L) {
             throw new IllegalArgumentException("不支持的配置版本");
         }
-        return new Policy(List.copyOf(result), quota);
+        VisitMode mode = VisitMode.TELEPORT;
+        if (root.has("visit_mode")) {
+            if (!root.get("visit_mode").isJsonPrimitive() || !root.getAsJsonPrimitive("visit_mode").isString()) {
+                throw new IllegalArgumentException("前往方式必须是 teleport 或 coordinates");
+            }
+            mode = VisitMode.fromId(root.get("visit_mode").getAsString());
+        }
+        return new Policy(List.copyOf(result), quota, mode);
     }
 
     private static int strictInt(JsonObject json, String key, String label) {

@@ -80,6 +80,14 @@ public final class ElasticDemandPage implements AddonPage {
     private final List<CompareHit> compareHits = new ArrayList<>();
     private float compareBtnX, compareBtnY, compareBtnW, compareBtnH;
 
+    private boolean tradePopupOpen;
+    private long seenTradeVersion;
+    private float tradeOkX, tradeOkY, tradeOkW, tradeOkH;
+    private boolean visitNoticeOpen;
+    private long seenVisitVersion;
+    private float visitOkX, visitOkY, visitOkW, visitOkH;
+    private float visitCloseCx, visitCloseCy;
+
     @Override
     public void init(AddonPageHost host) {
         // A crate-opened page carries the crate position set by the bridge; a page opened from
@@ -87,6 +95,10 @@ public final class ElasticDemandPage implements AddonPage {
         resetCompare();
         ClientMarketState.clearPlayers();
         ClientMarketState.clearFocus();
+        tradePopupOpen = false;
+        visitNoticeOpen = false;
+        seenTradeVersion = ClientTradeFeedback.version();
+        seenVisitVersion = ClientVisitNotice.version();
         PacketDistributor.sendToServer(new MarketActionPayload("sync", "", 0, 0L, ClientMarketState.consumePendingPos()));
     }
 
@@ -99,6 +111,24 @@ public final class ElasticDemandPage implements AddonPage {
         hits.clear();
         compareHits.clear();
         List<ClientMarketState.Row> rows = ClientMarketState.rows();
+        if (ClientTradeFeedback.version() != seenTradeVersion) {
+            seenTradeVersion = ClientTradeFeedback.version();
+            if (ClientTradeFeedback.result() != null) {
+                tradePopupOpen = true;
+                visitNoticeOpen = false;
+                infoId = null;
+                draggingSlider = false;
+            }
+        }
+        if (ClientVisitNotice.version() != seenVisitVersion) {
+            seenVisitVersion = ClientVisitNotice.version();
+            if (ClientVisitNotice.notice() != null) {
+                visitNoticeOpen = true;
+                tradePopupOpen = false;
+                infoId = null;
+                draggingSlider = false;
+            }
+        }
         if (!rows.isEmpty()) {
             ClientMarketState.Focus focus = ClientMarketState.consumeFocus();
             if (focus != null && findRow(focus.itemId()) != null) {
@@ -212,7 +242,7 @@ public final class ElasticDemandPage implements AddonPage {
         }
         // Hovering cargo no longer opens anything: the info card is painted on the item-overlay
         // layer only while an info button click has set infoId, so it sits above the detail sheet.
-        if (overlay != null && detail != null && !compareOpen && infoId != null) {
+        if (overlay != null && detail != null && !compareOpen && !tradePopupOpen && !visitNoticeOpen && infoId != null) {
             final ClientMarketState.Row info = findRow(infoId);
             if (info != null) {
                 final int cardMouseX = Math.round(mx), cardMouseY = Math.round(my);
@@ -221,6 +251,11 @@ public final class ElasticDemandPage implements AddonPage {
                     CargoInfoCard.render(graphics, font, info, rect, cardMouseX, cardMouseY);
                 });
             }
+        }
+        if (tradePopupOpen && ClientTradeFeedback.result() != null) {
+            drawTradePopup(canvas, x, y, w, h, mx, my, ClientTradeFeedback.result());
+        } else if (visitNoticeOpen && ClientVisitNotice.notice() != null) {
+            drawVisitNotice(canvas, x, y, w, h, mx, my, ClientVisitNotice.notice());
         }
         canvas.restoreToCount(savedFrame);
     }
@@ -1030,6 +1065,149 @@ public final class ElasticDemandPage implements AddonPage {
                 enabled ? MarketTheme.onDark() : 0xFF98A39D, btnX, cy - 0.2f, btnW, Text.Align.CENTER);
     }
 
+    /** Small centered acknowledgement after the server settles a buy or sell attempt. */
+    private void drawTradePopup(Canvas canvas, float fx, float fy, float fw, float fh, float mx, float my,
+                                ClientTradeFeedback.Result result) {
+        float pw = Math.max(178f, Math.min(fw - 24f, 210f));
+        float ph = Math.max(116f, Math.min(fh - 16f, 128f));
+        float px = fx + (fw - pw) / 2f;
+        float py = fy + (fh - ph) / 2f;
+        Draw.shadow(canvas, px, py + 2f, pw, ph, 7f, 12f, 3.5f, 0x66000000);
+        Draw.fill(canvas, px, py, pw, ph, 7f, MarketTheme.detailBg());
+        Draw.stroke(canvas, px, py, pw, ph, 7f, 1f, 0xFFFFFFFF);
+
+        float cx = px + pw / 2f;
+        float badgeCy = py + 24f;
+        int tone = result.success() ? MarketTheme.accentDeep() : MarketTheme.red();
+        Draw.fill(canvas, cx - 13f, badgeCy - 12f, 26f, 26f, 13f, 0x1A000000);
+        Draw.fill(canvas, cx - 13f, badgeCy - 13f, 26f, 26f, 13f, tone);
+        if (result.success()) {
+            drawCheck(canvas, cx, badgeCy, 5.2f, MarketTheme.onDark());
+        } else {
+            Draw.cross(canvas, cx, badgeCy, 3.7f, 1.6f, MarketTheme.onDark());
+        }
+
+        boolean insufficient = !result.success() && "not_enough_money".equals(result.reason());
+        String title;
+        if (result.success()) {
+            title = tr(result.sell() ? "trade_sold_title" : "trade_bought_title");
+        } else {
+            title = tr(insufficient ? "trade_insufficient" : "trade_failed_title");
+        }
+        Text.drawLine(canvas, title, ShopTheme.bold(), 10.5f, insufficient ? MarketTheme.red() : MarketTheme.text(),
+                cx - (pw - 20f) / 2f, py + 52f, pw - 20f, Text.Align.CENTER);
+
+        ClientMarketState.Row row = findRow(result.itemId());
+        String itemName = row != null ? ClientMarketState.displayName(row) : result.itemId();
+        if (result.success()) {
+            Text.drawLine(canvas, itemName, ShopTheme.bold(), 7.2f, MarketTheme.text2(),
+                    px + 12f, py + 69.5f, pw - 24f, Text.Align.CENTER);
+            String summary = tr(result.sell() ? "trade_sell_summary" : "trade_buy_summary",
+                    result.quantity(), result.total(), ClientMarketState.currency());
+            Text.drawLine(canvas, summary, ShopTheme.regular(), 6.8f, MarketTheme.text(),
+                    px + 12f, py + 84f, pw - 24f, Text.Align.CENTER);
+        } else {
+            String detail = insufficient ? tr("trade_insufficient_hint") : reasonText(result.reason());
+            Text.drawLine(canvas, detail, ShopTheme.regular(), 6.9f,
+                    insufficient ? MarketTheme.text2() : MarketTheme.red(),
+                    px + 12f, py + 74f, pw - 24f, Text.Align.CENTER);
+        }
+
+        float bw = 70f, bh = 18f;
+        float bx = cx - bw / 2f;
+        float by = py + ph - 26f;
+        boolean hover = inside(mx, my, bx, by, bw, bh);
+        int buttonColor = result.success()
+                ? (hover ? 0xFF12A090 : MarketTheme.accentDeep())
+                : (hover ? 0xFFE2564E : MarketTheme.red());
+        Draw.fill(canvas, bx, by, bw, bh, bh / 2f, buttonColor);
+        Text.drawLine(canvas, tr("trade_ok"), ShopTheme.bold(), 7.2f, MarketTheme.onDark(),
+                bx, by + bh / 2f - 0.15f, bw, Text.Align.CENTER);
+        this.tradeOkX = bx;
+        this.tradeOkY = by;
+        this.tradeOkW = bw;
+        this.tradeOkH = bh;
+    }
+
+    /** Coordinate-only visit result: where the owner's primary crate is, without moving the player. */
+    private void drawVisitNotice(Canvas canvas, float fx, float fy, float fw, float fh, float mx, float my,
+                                 ClientVisitNotice.Notice notice) {
+        float pw = Math.max(214f, Math.min(fw - 24f, 248f));
+        float ph = Math.max(132f, Math.min(fh - 16f, 148f));
+        float px = fx + (fw - pw) / 2f;
+        float py = fy + (fh - ph) / 2f;
+        Draw.shadow(canvas, px, py + 2f, pw, ph, 7f, 12f, 3.5f, 0x66000000);
+        Draw.fill(canvas, px, py, pw, ph, 7f, MarketTheme.detailBg());
+        Draw.stroke(canvas, px, py, pw, ph, 7f, 1f, 0xFFFFFFFF);
+
+        Draw.fill(canvas, px + 14f, py + 14.5f, 9.5f, 9.5f, 2.2f, notice.ok() ? MarketTheme.accentDeep() : MarketTheme.red());
+        if (notice.ok()) {
+            Draw.fill(canvas, px + 16.8f, py + 17f, 1.6f, 5.2f, 0f, MarketTheme.onDark());
+            Draw.fill(canvas, px + 20.3f, py + 17f, 1.6f, 5.2f, 0f, MarketTheme.onDark());
+        } else {
+            Draw.cross(canvas, px + 18.75f, py + 19.25f, 2f, 1.2f, MarketTheme.onDark());
+        }
+        String title = tr(notice.ok() ? "visit_coords_title" : "visit_failed_title");
+        Text.drawLine(canvas, title, ShopTheme.bold(), 8.8f,
+                notice.ok() ? MarketTheme.text() : MarketTheme.red(),
+                px + 29f, py + 19.5f, pw - 52f, Text.Align.LEFT);
+        this.visitCloseCx = px + pw - 15f;
+        this.visitCloseCy = py + 19.5f;
+        boolean closeHover = Math.abs(mx - visitCloseCx) <= 7 && Math.abs(my - visitCloseCy) <= 7;
+        if (closeHover) {
+            Draw.fill(canvas, visitCloseCx - 6.5f, visitCloseCy - 6.5f, 13f, 13f, 6.5f, 0xFFE4EAE7);
+        }
+        Draw.cross(canvas, visitCloseCx, visitCloseCy, 2.6f, 1.2f, closeHover ? MarketTheme.text() : MarketTheme.text2());
+        Draw.fill(canvas, px + 1f, py + 32f, pw - 2f, 0.8f, 0f, MarketTheme.divider());
+
+        float cx = px + pw / 2f;
+        if (notice.ok()) {
+            ClientMarketState.Row row = findRow(notice.itemId());
+            String itemName = row != null ? ClientMarketState.displayName(row) : notice.itemId();
+            String owner = tr("visit_owner_line", notice.ownerName(), itemName);
+            Text.drawLine(canvas, owner, ShopTheme.regular(), 6.7f, MarketTheme.text2(),
+                    px + 12f, py + 45.5f, pw - 24f, Text.Align.CENTER);
+            String coords = String.format(Locale.ROOT, "X: %d   Y: %d   Z: %d",
+                    notice.pos().getX(), notice.pos().getY(), notice.pos().getZ());
+            Text.drawLine(canvas, coords, ShopTheme.bold(), 10.2f, MarketTheme.accentDeep(),
+                    px + 10f, py + 64.5f, pw - 20f, Text.Align.CENTER);
+            String dimension = tr("visit_dimension", dimensionName(notice.dimension()));
+            Text.drawLine(canvas, dimension, ShopTheme.regular(), 6.5f, MarketTheme.text(),
+                    px + 12f, py + 81.5f, pw - 24f, Text.Align.CENTER);
+            Text.drawLine(canvas, tr("visit_coords_hint"), ShopTheme.regular(), 5.9f, MarketTheme.muted(),
+                    px + 10f, py + 94.5f, pw - 20f, Text.Align.CENTER);
+        } else {
+            Text.drawLine(canvas, reasonText(notice.errorKey()), ShopTheme.regular(), 7f, MarketTheme.red(),
+                    px + 14f, py + 65f, pw - 28f, Text.Align.CENTER);
+        }
+
+        float bw = 70f, bh = 18f;
+        float bx = cx - bw / 2f;
+        float by = py + ph - 25f;
+        boolean hover = inside(mx, my, bx, by, bw, bh);
+        Draw.fill(canvas, bx, by, bw, bh, bh / 2f,
+                notice.ok() ? (hover ? 0xFF12A090 : MarketTheme.accentDeep()) : (hover ? 0xFFE2564E : MarketTheme.red()));
+        Text.drawLine(canvas, tr("trade_ok"), ShopTheme.bold(), 7.2f, MarketTheme.onDark(),
+                bx, by + bh / 2f - 0.15f, bw, Text.Align.CENTER);
+        this.visitOkX = bx;
+        this.visitOkY = by;
+        this.visitOkW = bw;
+        this.visitOkH = bh;
+    }
+
+    private static String reasonText(String key) {
+        if (key == null || key.isBlank()) return "";
+        String full = key.startsWith("ui.") ? key : "ui.module_shop_elastic_demand." + key;
+        return Component.translatable(full).getString();
+    }
+
+    private static String dimensionName(String id) {
+        if (id.endsWith(":overworld") || id.equals("overworld")) return tr("dimension_overworld");
+        if (id.endsWith(":the_nether") || id.equals("the_nether")) return tr("dimension_the_nether");
+        if (id.endsWith(":the_end") || id.equals("the_end")) return tr("dimension_the_end");
+        return id;
+    }
+
     private void drawTrendLine(Canvas canvas, float x, float cy, float maxW, String label, long price, long basis, boolean tradeable) {
         float labelW = Text.width(label + " ", ShopTheme.regular(), 6.1f);
         Text.drawLine(canvas, label, ShopTheme.regular(), 6.1f, MarketTheme.text2(), x, cy, labelW + 2f, Text.Align.LEFT);
@@ -1324,6 +1502,17 @@ public final class ElasticDemandPage implements AddonPage {
 
     @Override
     public boolean mouseClicked(AddonFrame frame, double mx, double my, int button) {
+        if (tradePopupOpen) {
+            if (button == 0 && inside(mx, my, tradeOkX, tradeOkY, tradeOkW, tradeOkH)) tradePopupOpen = false;
+            return true;
+        }
+        if (visitNoticeOpen) {
+            if (button == 0) {
+                boolean overClose = Math.abs(mx - visitCloseCx) <= 7 && Math.abs(my - visitCloseCy) <= 7;
+                if (overClose || inside(mx, my, visitOkX, visitOkY, visitOkW, visitOkH)) visitNoticeOpen = false;
+            }
+            return true;
+        }
         if (compareOpen) {
             if (button == 0) {
                 if (Math.abs(mx - compareCloseCx) <= 7 && Math.abs(my - compareCloseCy) <= 7) {
@@ -1421,6 +1610,7 @@ public final class ElasticDemandPage implements AddonPage {
 
     @Override
     public boolean mouseDragged(AddonFrame frame, double mx, double my, int button, double dragX, double dragY) {
+        if (tradePopupOpen || visitNoticeOpen) return false;
         if (infoId != null) return false;
         if (compareOpen) return false;
         if (!draggingSlider || button != 0) return false;
@@ -1446,6 +1636,7 @@ public final class ElasticDemandPage implements AddonPage {
     public boolean mouseScrolled(AddonFrame frame, double mx, double my, double scrollY) {
         float x = frame.x(), y = frame.y(), w = frame.w(), h = frame.h();
         if (mx < x || mx >= x + w || my < y || my >= y + h) return false;
+        if (tradePopupOpen || visitNoticeOpen) return true;
         if (compareOpen) {
             if (compareMaxScroll > 0f && scrollY != 0) {
                 compareScroll = Math.max(0f, Math.min(compareMaxScroll, compareScroll - (float) scrollY * 16f));
@@ -1470,6 +1661,13 @@ public final class ElasticDemandPage implements AddonPage {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (tradePopupOpen || visitNoticeOpen) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                tradePopupOpen = false;
+                visitNoticeOpen = false;
+            }
+            return true;
+        }
         if (compareOpen) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) closeCompare();
             return true;
@@ -1491,6 +1689,8 @@ public final class ElasticDemandPage implements AddonPage {
         draggingSlider = false;
         infoId = null;
         closeCompare();
+        tradePopupOpen = false;
+        visitNoticeOpen = false;
     }
 
     @Override

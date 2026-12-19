@@ -23,6 +23,10 @@ public final class MarketNetwork {
         registrar.playToServer(MarketConfigPayload.TYPE, MarketConfigPayload.CODEC, MarketNetwork::handleConfig);
         registrar.playToClient(MarketConfigResultPayload.TYPE, MarketConfigResultPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() -> ElasticClientBridge.onConfig(payload)));
+        registrar.playToClient(MarketTradeResultPayload.TYPE, MarketTradeResultPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> ElasticClientBridge.onTradeResult(payload)));
+        registrar.playToClient(MarketVisitNoticePayload.TYPE, MarketVisitNoticePayload.CODEC,
+                (payload, context) -> context.enqueueWork(() -> ElasticClientBridge.onVisitNotice(payload)));
     }
 
     private static void handleAction(MarketActionPayload payload, IPayloadContext context) {
@@ -53,6 +57,14 @@ public final class MarketNetwork {
     }
 
     public static void sendConfig(ServerPlayer player, MarketConfigResultPayload payload) {
+        PacketDistributor.sendToPlayer(player, payload);
+    }
+
+    public static void sendTradeResult(ServerPlayer player, MarketTradeResultPayload payload) {
+        PacketDistributor.sendToPlayer(player, payload);
+    }
+
+    public static void sendVisitNotice(ServerPlayer player, MarketVisitNoticePayload payload) {
         PacketDistributor.sendToPlayer(player, payload);
     }
 }

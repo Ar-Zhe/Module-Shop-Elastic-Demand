@@ -6,6 +6,8 @@ import cn.autoforged.module_shop_elastic_demand.ElasticDemandMod;
 import cn.autoforged.module_shop_elastic_demand.net.MarketPlayersPayload;
 import cn.autoforged.module_shop_elastic_demand.net.MarketConfigResultPayload;
 import cn.autoforged.module_shop_elastic_demand.net.MarketSnapshotPayload;
+import cn.autoforged.module_shop_elastic_demand.net.MarketTradeResultPayload;
+import cn.autoforged.module_shop_elastic_demand.net.MarketVisitNoticePayload;
 import net.minecraft.client.Minecraft;
 
 public final class ElasticClientBridge {
@@ -28,5 +30,13 @@ public final class ElasticClientBridge {
 
     public static void onConfig(MarketConfigResultPayload payload) {
         ClientMarketConfig.accept(payload.ok(), payload.message(), payload.json());
+    }
+
+    public static void onTradeResult(MarketTradeResultPayload payload) {
+        ClientTradeFeedback.accept(payload);
+    }
+
+    public static void onVisitNotice(MarketVisitNoticePayload payload) {
+        ClientVisitNotice.accept(payload);
     }
 }

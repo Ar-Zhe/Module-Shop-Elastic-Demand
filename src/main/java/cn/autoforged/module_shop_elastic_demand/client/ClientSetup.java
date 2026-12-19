@@ -44,6 +44,8 @@ public final class ClientSetup {
         public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
             ClientMarketState.reset();
             ClientMarketConfig.reset();
+            ClientTradeFeedback.reset();
+            ClientVisitNotice.reset();
         }
     }
 }

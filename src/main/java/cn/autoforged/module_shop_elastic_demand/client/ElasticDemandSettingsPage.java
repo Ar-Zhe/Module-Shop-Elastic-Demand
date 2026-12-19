@@ -45,6 +45,9 @@ public final class ElasticDemandSettingsPage implements AddonPage {
     private long seenVersion = -1L;
     private String status = "";
     private int tone = TONE_NEUTRAL;
+    private MarketTiers.VisitMode visitMode = MarketTiers.VisitMode.TELEPORT;
+    private float visitTeleportX, visitTeleportY, visitTeleportW, visitTeleportH;
+    private float visitCoordsX, visitCoordsY, visitCoordsW, visitCoordsH;
 
     private final Button reloadButton = new Button(Button.Kind.NORMAL, () -> tr("settings_reload"), this::reloadFromServer)
             .radius(4f).fontSize(6.6f);
@@ -55,6 +58,7 @@ public final class ElasticDemandSettingsPage implements AddonPage {
 
     public ElasticDemandSettingsPage() {
         fillModel(MarketTiers.defaults(), MarketTiers.defaultPurchase());
+        visitMode = MarketTiers.VisitMode.TELEPORT;
     }
 
     @Override
@@ -126,6 +130,7 @@ public final class ElasticDemandSettingsPage implements AddonPage {
     private void restoreDefaults() {
         if (awaitingSave) return;
         fillModel(MarketTiers.defaults(), MarketTiers.defaultPurchase());
+        visitMode = MarketTiers.VisitMode.TELEPORT;
         loadingInputs = true;
         try {
             for (int t = 0; t < MarketTiers.COUNT; t++) {
@@ -157,6 +162,7 @@ public final class ElasticDemandSettingsPage implements AddonPage {
 
     private void applyJson(String json) {
         MarketTiers.Policy parsed = MarketTiers.parsePolicy(json);
+        visitMode = parsed.visitMode();
         loadingInputs = true;
         try {
             for (MarketTiers.Tier tier : parsed.tiers()) {
@@ -200,6 +206,7 @@ public final class ElasticDemandSettingsPage implements AddonPage {
             quota.addProperty(quotaKeys[q], value == null ? "" : value.trim());
         }
         root.add("purchase", quota);
+        root.addProperty("visit_mode", visitMode.id());
         return MarketTiers.parsePolicy(root.toString());
     }
 
@@ -208,7 +215,7 @@ public final class ElasticDemandSettingsPage implements AddonPage {
         String json;
         try {
             MarketTiers.Policy policy = readPolicy();
-            json = MarketTiers.serialize(policy.tiers(), policy.purchase());
+            json = MarketTiers.serialize(policy.tiers(), policy.purchase(), policy.visitMode());
         } catch (IllegalArgumentException invalid) {
             setStatus(tr("settings_invalid", invalid.getMessage()), TONE_ERROR);
             return;
@@ -295,7 +302,9 @@ public final class ElasticDemandSettingsPage implements AddonPage {
         float tableBottom = y + h - footerH;
         float tableH = tableBottom - tableY;
         boolean stackQuota = tableW < 520f;
-        boolean compact = frame.w() < 330f || tableH < (stackQuota ? 212f : 182f);
+        visitTeleportX = visitTeleportY = visitTeleportW = visitTeleportH = 0f;
+        visitCoordsX = visitCoordsY = visitCoordsW = visitCoordsH = 0f;
+        boolean compact = frame.w() < 330f || tableH < (stackQuota ? 260f : 228f);
         if (compact) {
             for (SkiaTextField box : inputs) box.visible(false);
             for (Button button : buttons()) button.visible(false);
@@ -355,8 +364,74 @@ public final class ElasticDemandSettingsPage implements AddonPage {
             renderQuotaField(canvas, 1, field2X, fieldY, quotaFieldW, fieldH, mx, my, dt, editable);
         }
 
+        // ---- how a visitor reaches the owner's market ----------------------------------------
+        float visitY = tableY + policyH + gapY;
+        float visitH = stackQuota ? 54f : 44f;
+        Draw.fill(canvas, tableX, visitY, tableW, visitH, 6f, IOStyle.CARD);
+        Draw.stroke(canvas, tableX, visitY, tableW, visitH, 6f, 1f, IOStyle.BORDER_DIM);
+        Draw.fill(canvas, tableX + 11f, visitY + visitH / 2f - 9f, 2.8f, 18f, 1.4f, IOStyle.ORANGE);
+        String visitTitle = tr("settings_visit_title");
+        String visitNote = tr("settings_visit_note");
+        String teleportLabel = tr("settings_visit_teleport");
+        String coordsLabel = tr("settings_visit_coordinates");
+        float modeFont = 6.2f;
+        float teleportW = Math.max(74f, Text.width(teleportLabel, ShopTheme.bold(), modeFont) + 22f);
+        float coordsW = Math.max(74f, Text.width(coordsLabel, ShopTheme.bold(), modeFont) + 22f);
+        float optionH = stackQuota ? 18f : 20f;
+        float segX;
+        float segY;
+        if (stackQuota) {
+            Text.drawLine(canvas, visitTitle, ShopTheme.bold(), 8.4f, IOStyle.TEXT, quotaTitleX, visitY + 13.5f,
+                    Math.max(30f, tableW - 34f), Text.Align.LEFT);
+            Text.drawLine(canvas, visitNote, ShopTheme.regular(), 6.0f, IOStyle.TEXT_2, quotaTitleX, visitY + 25f,
+                    Math.max(30f, tableW - 34f), Text.Align.LEFT);
+            float total = teleportW + coordsW;
+            segX = tableX + Math.max(22f, (tableW - total) / 2f);
+            segY = visitY + 31.5f;
+        } else {
+            float midY = visitY + visitH / 2f;
+            float total = teleportW + coordsW;
+            segX = tableX + tableW - inset - total;
+            segY = midY - optionH / 2f;
+            float textW = Math.max(30f, segX - 12f - quotaTitleX);
+            Text.drawLine(canvas, visitTitle, ShopTheme.bold(), 8.4f, IOStyle.TEXT, quotaTitleX, midY - 6.5f,
+                    textW, Text.Align.LEFT);
+            Text.drawLine(canvas, visitNote, ShopTheme.regular(), 6.0f, IOStyle.TEXT_2, quotaTitleX, midY + 6.5f,
+                    textW, Text.Align.LEFT);
+        }
+        Draw.fill(canvas, segX, segY, teleportW + coordsW, optionH, optionH / 2f, IOStyle.FIELD_BG);
+        Draw.stroke(canvas, segX, segY, teleportW + coordsW, optionH, optionH / 2f, 0.8f, IOStyle.BORDER_DIM);
+        boolean teleportOn = visitMode == MarketTiers.VisitMode.TELEPORT;
+        boolean teleportHover = editable && inside(mx, my, segX, segY, teleportW, optionH);
+        boolean coordsHover = editable && inside(mx, my, segX + teleportW, segY, coordsW, optionH);
+        if (teleportOn) {
+            Draw.fill(canvas, segX + 1f, segY + 1f, teleportW - (coordsLabel.isEmpty() ? 2f : 1f), optionH - 2f,
+                    (optionH - 2f) / 2f, IOStyle.BLUE);
+        } else if (teleportHover) {
+            Draw.fill(canvas, segX + 1f, segY + 1f, teleportW - 1f, optionH - 2f, (optionH - 2f) / 2f, IOStyle.ROW_HOVER);
+        }
+        if (!teleportOn) {
+            Draw.fill(canvas, segX + teleportW, segY + 1f, coordsW - 1f, optionH - 2f, (optionH - 2f) / 2f, IOStyle.BLUE);
+        } else if (coordsHover) {
+            Draw.fill(canvas, segX + teleportW, segY + 1f, coordsW - 1f, optionH - 2f, (optionH - 2f) / 2f, IOStyle.ROW_HOVER);
+        }
+        int teleportText = teleportOn ? IOStyle.TEXT : (teleportHover ? IOStyle.TEXT : IOStyle.TEXT_2);
+        int coordsText = !teleportOn ? IOStyle.TEXT : (coordsHover ? IOStyle.TEXT : IOStyle.TEXT_2);
+        Text.drawLine(canvas, teleportLabel, ShopTheme.bold(), modeFont, teleportOn ? 0xFFFFFFFF : teleportText,
+                segX, segY + optionH / 2f - 0.15f, teleportW, Text.Align.CENTER);
+        Text.drawLine(canvas, coordsLabel, ShopTheme.bold(), modeFont, !teleportOn ? 0xFFFFFFFF : coordsText,
+                segX + teleportW, segY + optionH / 2f - 0.15f, coordsW, Text.Align.CENTER);
+        visitTeleportX = segX;
+        visitTeleportY = segY;
+        visitTeleportW = teleportW;
+        visitTeleportH = optionH;
+        visitCoordsX = segX + teleportW;
+        visitCoordsY = segY;
+        visitCoordsW = coordsW;
+        visitCoordsH = optionH;
+
         // ---- price grades -------------------------------------------------------------------
-        float tableCardY = tableY + policyH + gapY;
+        float tableCardY = visitY + visitH + gapY;
         float tiersH = tableBottom - tableCardY;
         Draw.fill(canvas, tableX, tableCardY, tableW, tiersH, 6f, IOStyle.CARD);
         Draw.stroke(canvas, tableX, tableCardY, tableW, tiersH, 6f, 1f, IOStyle.BORDER_DIM);
@@ -479,10 +554,32 @@ public final class ElasticDemandSettingsPage implements AddonPage {
             if (box.isVisible() && box.mouseClicked(mouseX, mouseY, button)) return true;
         }
         blurInputs();
+        if (loadedOnce && !awaitingSave) {
+            if (inside(mouseX, mouseY, visitTeleportX, visitTeleportY, visitTeleportW, visitTeleportH)) {
+                selectVisitMode(MarketTiers.VisitMode.TELEPORT);
+                return true;
+            }
+            if (inside(mouseX, mouseY, visitCoordsX, visitCoordsY, visitCoordsW, visitCoordsH)) {
+                selectVisitMode(MarketTiers.VisitMode.COORDINATES);
+                return true;
+            }
+        }
         for (Button buttonWidget : buttons()) {
             if (buttonWidget.isVisible() && buttonWidget.mouseClicked(mouseX, mouseY, button)) return true;
         }
         return false;
+    }
+
+    private void selectVisitMode(MarketTiers.VisitMode mode) {
+        if (visitMode == mode) return;
+        visitMode = mode;
+        dirty = true;
+        status = "";
+        tone = TONE_NEUTRAL;
+    }
+
+    private static boolean inside(double mx, double my, float x, float y, float w, float h) {
+        return w > 0f && h > 0f && mx >= x && mx < x + w && my >= y && my < y + h;
     }
 
     @Override
