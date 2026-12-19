@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -486,6 +487,20 @@ public final class MarketService {
         if (coordinates) {
             MarketNetwork.sendVisitNotice(player, new MarketVisitNoticePayload(true, ownerName,
                     definition.id().toString(), targetLevel.dimension().location().toString(), pos.asLong(), ""));
+            ResourceLocation dimensionId = targetLevel.dimension().location();
+            Component dimensionName = Component.literal(dimensionId.toString());
+            if ("minecraft".equals(dimensionId.getNamespace())) {
+                String dimensionKey = switch (dimensionId.getPath()) {
+                    case "overworld" -> "dimension_overworld";
+                    case "the_nether" -> "dimension_the_nether";
+                    case "the_end" -> "dimension_the_end";
+                    default -> null;
+                };
+                if (dimensionKey != null) dimensionName = Component.translatable(PREFIX + dimensionKey);
+            }
+            // System messages go only to this player's own chat, never to other players on the server.
+            player.sendSystemMessage(Component.translatable(PREFIX + "visit_chat_coords", ownerName,
+                    dimensionName, pos.getX(), pos.getY(), pos.getZ()));
             return;
         }
         Vec3 destination = findVisitSpot(targetLevel, pos, state);

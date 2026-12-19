@@ -192,6 +192,7 @@
   "ui.module_shop_elastic_demand.visit_owner_line": "%s - %s",
   "ui.module_shop_elastic_demand.visit_dimension": "Dimension: %s",
   "ui.module_shop_elastic_demand.visit_coords_hint": "Travel to the player's crate at these coordinates",
+  "ui.module_shop_elastic_demand.visit_chat_coords": "Located %s's crate | Dimension: %s · X: %s · Y: %s · Z: %s",
   "ui.module_shop_elastic_demand.dimension_overworld": "Overworld",
   "ui.module_shop_elastic_demand.dimension_the_nether": "Nether",
   "ui.module_shop_elastic_demand.dimension_the_end": "The End",

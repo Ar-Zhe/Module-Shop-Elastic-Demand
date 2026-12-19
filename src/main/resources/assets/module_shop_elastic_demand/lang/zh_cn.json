@@ -192,6 +192,7 @@
   "ui.module_shop_elastic_demand.visit_owner_line": "%s 的 %s",
   "ui.module_shop_elastic_demand.visit_dimension": "所在维度：%s",
   "ui.module_shop_elastic_demand.visit_coords_hint": "请按坐标前往该玩家的协议箱",
+  "ui.module_shop_elastic_demand.visit_chat_coords": "已定位 %s 的协议箱｜维度：%s · X：%s · Y：%s · Z：%s",
   "ui.module_shop_elastic_demand.dimension_overworld": "主世界",
   "ui.module_shop_elastic_demand.dimension_the_nether": "下界",
   "ui.module_shop_elastic_demand.dimension_the_end": "末地",
